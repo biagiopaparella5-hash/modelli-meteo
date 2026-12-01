@@ -135,8 +135,10 @@ def fetch_gfs(steps, workdir):
             "file": f"gfs.t{run:%H}z.pgrb2.0p25.f{s:03d}",
             "var_HGT": "on", "var_TMP": "on", "var_PRMSL": "on", "var_APCP": "on",
             "var_UGRD": "on", "var_VGRD": "on", "var_CAPE": "on",
+            "var_GUST": "on", "var_LFTX": "on", "var_HLCY": "on",
             "lev_500_mb": "on", "lev_850_mb": "on", "lev_mean_sea_level": "on",
             "lev_surface": "on", "lev_2_m_above_ground": "on", "lev_10_m_above_ground": "on",
+            "lev_3000-0_m_above_ground": "on",
             "subregion": "", "toplat": 90, "bottomlat": -6, "leftlon": 0, "rightlon": 360,
         }
         url = GFS_FILTER + "?" + "&".join(f"{k}={v}" for k, v in params.items())
@@ -146,9 +148,22 @@ def fetch_gfs(steps, workdir):
             continue
         time.sleep(0.6)  # rispetta i limiti di NOMADS
         f = {}
-        for m in read_grib(dest):
+        msgs = read_grib(dest)
+        if s == steps[0]:
+            print("  GFS campi:", sorted({(m["shortName"], m["typeOfLevel"], m["level"]) for m in msgs}))
+        for m in msgs:
             sn, tl, lv, fld = m["shortName"], m["typeOfLevel"], m["level"], m["field"]
-            if sn == "gh" and lv == 500 and tl == "isobaricInhPa":
+            if sn == "u" and lv == 500 and tl == "isobaricInhPa":
+                f["u500"] = fld
+            elif sn == "v" and lv == 500 and tl == "isobaricInhPa":
+                f["v500"] = fld
+            elif sn in ("gust", "i10fg") and tl == "surface":
+                f["gust"] = fld
+            elif sn in ("lftx", "lfti", "slfti") and tl == "surface":
+                f["li"] = fld
+            elif sn in ("hlcy", "heli") and tl.startswith("heightAboveGround"):
+                f["srh"] = fld
+            elif sn == "gh" and lv == 500 and tl == "isobaricInhPa":
                 f["z500"] = _scale(fld, 0.1)                 # gpm -> dam
             elif sn == "t" and lv == 850 and tl == "isobaricInhPa":
                 f["t850"] = _scale(fld, 1, -273.15)
@@ -188,7 +203,13 @@ def fetch_ecmwf(steps, workdir):
     pl = os.path.join(workdir, "ec_pl.grb2")
     sfc = os.path.join(workdir, "ec_sfc.grb2")
     tpf = os.path.join(workdir, "ec_tp.grb2")
-    client.retrieve(**common, step=steps, levtype="pl", levelist=[500, 850], param=["gh", "t"], target=pl)
+    client.retrieve(**common, step=steps, levtype="pl", levelist=[500, 850], param=["gh", "t", "u", "v"], target=pl)
+    gst = os.path.join(workdir, "ec_gust.grb2")
+    try:
+        client.retrieve(**common, step=[x for x in steps if x > 0], levtype="sfc", param="10fg", target=gst)
+    except Exception as e:
+        print(f"  ECMWF raffiche non disponibili: {e}")
+        gst = None
     client.retrieve(**common, step=steps, levtype="sfc", param=["msl", "2t", "10u", "10v"], target=sfc)
     client.retrieve(**common, step=tp_steps, levtype="sfc", param="tp", target=tpf)
 
@@ -197,7 +218,11 @@ def fetch_ecmwf(steps, workdir):
         s, sn, lv, fld = m["step"], m["shortName"], m["level"], m["field"]
         if s not in out:
             continue
-        if sn == "gh" and lv == 500:
+        if sn == "u" and lv == 500:
+            out[s]["u500"] = fld
+        elif sn == "v" and lv == 500:
+            out[s]["v500"] = fld
+        elif sn == "gh" and lv == 500:
             out[s]["z500"] = _scale(fld, 0.1)
         elif sn == "t" and lv == 850:
             out[s]["t850"] = _scale(fld, 1, -273.15)
@@ -209,6 +234,11 @@ def fetch_ecmwf(steps, workdir):
             out[s]["u10"] = fld
         elif sn == "10v":
             out[s]["v10"] = fld
+    if gst and os.path.exists(gst):
+        for m in read_grib(gst):
+            if m["step"] in out:
+                out[m["step"]]["gust"] = m["field"]
+        os.remove(gst)
     tp = {m["step"]: m["field"] for m in read_grib(tpf) if m["shortName"] == "tp"}
     for s in steps:
         if s == 0 and "mslp" in out[s]:
@@ -234,8 +264,12 @@ ICON_VARS = {  # nostro nome: (VAR, tipo, livello)
     "u10": ("U_10M", "single-level", None),
     "v10": ("V_10M", "single-level", None),
     "cape": ("CAPE_ML", "single-level", None),
+    "gust": ("VMAX_10M", "single-level", None),
+    "u500": ("U", "pressure-level", 500),
+    "v500": ("V", "pressure-level", 500),
     "tot": ("TOT_PREC", "single-level", None),
 }
+ICON_FIELDS = ("z500", "t850", "mslp", "t2m", "u10", "v10", "cape", "gust", "u500", "v500")
 
 
 def _icon_url(run, name, s):
@@ -310,7 +344,7 @@ def fetch_icon(steps, workdir):
         return Field(lats, lons, vals[index].astype(np.float32))
 
     tot_steps = sorted(set(steps) | {s - 6 for s in steps if s >= 6})
-    jobs = [(name, s) for s in steps for name in ("z500", "t850", "mslp", "t2m", "u10", "v10", "cape")]
+    jobs = [(name, s) for s in steps for name in ICON_FIELDS]
     jobs += [("tot", s) for s in tot_steps]
 
     def work(job):
@@ -328,7 +362,7 @@ def fetch_icon(steps, workdir):
     out = {}
     for s in steps:
         f = {}
-        for name in ("z500", "t850", "mslp", "t2m", "u10", "v10", "cape"):
+        for name in ICON_FIELDS:
             fld = raw.get((name, s))
             if fld is None:
                 continue

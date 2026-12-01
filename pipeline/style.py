@@ -1,22 +1,23 @@
-"""Stile grafico delle mappe: palette, intestazioni, disegno dei campi."""
+"""Stile grafico delle mappe — stile meteorologico classico.
+
+Sfondo bianco, palette a bande di colore pieno, linee nere con etichette,
+titolo "MODELLO Corsa AAAAMMGG HHZ — variabile — validità (+HHHh)" e scala colori in basso.
+"""
 from __future__ import annotations
 
 import datetime as dt
 import io
-from zoneinfo import ZoneInfo
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
-import matplotlib.path as mpath
-from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, ListedColormap
-from matplotlib.patches import FancyBboxPatch
+from matplotlib.colors import BoundaryNorm, ListedColormap, to_rgb
 import numpy as np
 from PIL import Image
 from scipy import ndimage
 
-from config import AREAS, CREDITS, MAPS, MODELS
+from config import AREAS, CLIMA_CREDIT, CREDITS, MAPS, MODELS
 
 try:
     import cartopy.crs as ccrs
@@ -27,70 +28,118 @@ except ImportError:  # solo per i test locali senza cartopy
     HAS_CARTOPY = False
     PC = None
 
-ROME = ZoneInfo("Europe/Rome")
-BG = "#0b1220"
-FG = "#e8eef8"
-MUTED = "#8b9ab3"
-MODEL_COLORS = {"gfs": "#4f8cff", "ecmwf": "#22c55e", "icon": "#f59e0b"}
-GIORNI = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"]
+GIORNI = ["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"]
+WHITE_HALO = [pe.withStroke(linewidth=2.2, foreground="white")]
 
-plt.rcParams.update({
-    "font.family": "DejaVu Sans",
-    "text.color": FG,
-    "axes.edgecolor": BG,
-})
+plt.rcParams.update({"font.family": "DejaVu Sans", "text.color": "black"})
 
 
-def _cmap(colors, name, n=256):
-    return LinearSegmentedColormap.from_list(name, colors, N=n)
+# =========================================================================== palette
+def _palette(anchors, levels, under=None, over=None):
+    """Colore di ogni banda interpolando i punti (valore, colore); valori ripetuti = salto netto."""
+    vals = np.array([a[0] for a in anchors], dtype=float)
+    rgb = np.array([to_rgb(a[1]) for a in anchors])
+    centers = (np.asarray(levels[:-1], float) + np.asarray(levels[1:], float)) / 2
+    cols = np.column_stack([np.interp(centers, vals, rgb[:, k]) for k in range(3)])
+    cmap = ListedColormap(cols)
+    cmap.set_under(under or cols[0])
+    cmap.set_over(over or cols[-1])
+    return cmap, BoundaryNorm(levels, cmap.N)
 
 
-TEMP_COLORS = ["#2b0b4f", "#3a2c94", "#2f5fd1", "#2f95e6", "#5fcde4", "#a7ecd6",
-               "#eef3b4", "#f8d36e", "#f39b45", "#e5582f", "#bb2441", "#6e0b44"]
-CMAP_TEMP = _cmap(TEMP_COLORS, "temp")
-CMAP_WIND = _cmap(["#1d3557", "#1f6f8b", "#22a39f", "#7ccf8a", "#e9e46b", "#f6a44c",
-                   "#e85b46", "#c22a6a", "#7d1d9c", "#e9d5ff"], "wind")
+def _listed(colors, levels, under=None, over=None):
+    cmap = ListedColormap(colors)
+    cmap.set_under(under or colors[0])
+    cmap.set_over(over or colors[-1])
+    return cmap, BoundaryNorm(levels, cmap.N)
+
+
+TEMP_ANCHORS = [
+    (-56, "#000000"), (-50, "#2a0838"), (-46, "#d8d0e6"), (-44, "#c070d8"), (-40, "#8a30b0"),
+    (-34, "#3a1050"), (-30, "#4a0c3c"), (-29.99, "#22105e"), (-24, "#5a2ccc"), (-20.01, "#9a50ff"),
+    (-20, "#3040e8"), (-16, "#1a1af0"), (-14, "#0a30c0"), (-10, "#1880d0"), (-6, "#18c8f0"),
+    (-4, "#30e0e8"), (0, "#40f0b0"), (4, "#20d040"), (4.01, "#e0e038"), (8, "#f8c040"),
+    (14, "#f07020"), (20, "#d83008"), (26, "#900800"), (30, "#500808"), (32, "#200000"),
+    (36, "#7a1060"), (44, "#d040c0"), (52, "#f8b0f0"), (56, "#ffe8ff"),
+]
+T850_LEVELS = np.arange(-46, 37, 2)
+T2M_LEVELS = np.arange(-56, 57, 2)
+
+Z500_LEVELS = np.arange(480, 601, 4)
+Z500_ANCHORS = [
+    (480, "#1a0030"), (488, "#4a1040"), (490, "#2a1470"), (500, "#8a40f0"), (504, "#a050ff"),
+    (504.01, "#3040e8"), (512, "#0a30c0"), (520, "#1a80d0"), (528, "#18c0f0"), (536, "#30e8e0"),
+    (544, "#40f0a0"), (552, "#20d040"), (552.01, "#e0e038"), (560, "#f8c040"), (568, "#f8a030"),
+    (576, "#e85818"), (584, "#d02a08"), (592, "#a01000"), (600, "#600000"),
+]
+
+GUST_LEVELS = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100,
+               110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 220, 240, 260, 280, 300, 320, 340]
+GUST_ANCHORS = [
+    (0, "#ffffff"), (5, "#c8f0ff"), (10, "#90d8f8"), (15, "#50b8e8"), (20, "#30d0b0"), (25, "#30d870"),
+    (30, "#50e040"), (35, "#90e040"), (40, "#d0e830"), (45, "#f8f020"), (50, "#f8d020"), (55, "#f8b030"),
+    (60, "#f89038"), (65, "#f0a080"), (70, "#e0a0a0"), (75, "#d8b0b0"), (80, "#c86040"), (90, "#e03030"),
+    (100, "#d00000"), (110, "#900000"), (120, "#500010"), (130, "#300030"), (150, "#400080"),
+    (180, "#9020c0"), (220, "#e060e0"), (260, "#e0a0e0"), (300, "#9080c0"), (340, "#402080"),
+]
+
 PCP_LEVELS = [0.2, 0.5, 1, 2, 4, 6, 10, 15, 20, 30, 40, 60, 80, 100]
-PCP_COLORS = ["#a5e9ff", "#6fd0fb", "#3fa9f5", "#2f7de1", "#2b55c2", "#4834b0", "#7b2fb8",
-              "#a92fb3", "#d63a9c", "#f2557a", "#ff8a5c", "#ffc15c", "#fff2a8"]
-CAPE_LEVELS = [100, 250, 500, 750, 1000, 1500, 2000, 2500, 3000, 4000]
-CAPE_COLORS = ["#3b7d5a", "#68a948", "#b5cf3d", "#f2d43b", "#f5a53a", "#ef6c33",
-               "#d9333f", "#b0216e", "#7d1f9e", "#c9a3ff"]
+PCP_COLORS = ["#c8f0ff", "#90d8f8", "#50a8f0", "#2070e0", "#20b050", "#60d040", "#e0e040",
+              "#f8b030", "#f07020", "#e03020", "#c01060", "#9030b0", "#e080f0"]
 
-HALO = [pe.withStroke(linewidth=2.6, foreground="#0b1220c0")]
+CAPE_LEVELS = [0, 125, 250, 500, 750, 1000, 1250, 1500, 1750, 2000, 2500, 3000, 3500, 4000, 5000]
+CAPE_COLORS = ["#ffffff", "#c6efc6", "#8ee08e", "#4cc84c", "#f7f38c", "#f0d060", "#f0a030", "#e06820",
+               "#d02020", "#a01050", "#701070", "#402070", "#1a1a50", "#000000"]
+
+LI_LEVELS = [-12, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8, 10]
+LI_COLORS = ["#4a0080", "#880088", "#d00060", "#ff4040", "#ff9a4a", "#ffe080",
+             "#ffffff", "#d0e4f8", "#90c4f8", "#4a98f0", "#2266cc"]
+
+SHEAR_LEVELS = [0, 5, 10, 15, 20, 25, 30, 35, 40, 50]
+SHEAR_COLORS = ["#ffffff", "#d6eefc", "#a6dbf8", "#5ab8f5", "#f7f38c", "#f0b040", "#e06820", "#d02020", "#701070"]
+
+SRH_LEVELS = [0, 50, 100, 150, 200, 250, 300, 350, 500, 550, 800]
+SRH_COLORS = ["#ffffff", "#c8f0c8", "#80d880", "#f7f38c", "#f0b040", "#e06820", "#d02020",
+              "#a01050", "#701070", "#402070"]
+
+ANOM_LEVELS = np.arange(-24, 25, 2)
 
 
-# --------------------------------------------------------------------------- base
+def _anom_palette():
+    cmap0 = plt.get_cmap("RdBu_r")
+    n = len(ANOM_LEVELS) - 1
+    cols = [cmap0(i / (n - 1)) for i in range(n)]
+    mid = n // 2
+    cols[mid - 1] = cols[mid] = (1, 1, 1, 1)       # -2..2 bianco
+    return _listed(cols, ANOM_LEVELS, under="#081d58", over="#5a0010")
+
+
+# =========================================================================== mappa base
 def _new_map(area_id):
     area = AREAS[area_id]
-    fig = plt.figure(figsize=(9.6, 9.6), dpi=112, facecolor=BG)
-    rect = [0.015, 0.115, 0.97, 0.775]
+    fig = plt.figure(figsize=(10, 10), dpi=110, facecolor="white")
+    rect = [0.045, 0.15, 0.91, 0.79]
     if HAS_CARTOPY:
         lon0, lat0 = area["center"]
         if area_id == "nh":
             proj = ccrs.NorthPolarStereo(central_longitude=lon0)
             ax = fig.add_axes(rect, projection=proj)
-            # raggio del cerchio = distanza dal polo del parallelo più a sud (set_extent con -180/180 sbaglia)
             x, y = proj.transform_point(lon0, area["extent"][2], PC)
             r = float(np.hypot(x, y))
             ax.set_xlim(-r, r)
             ax.set_ylim(-r, r)
-            theta = np.linspace(0, 2 * np.pi, 200)
-            circle = mpath.Path(np.column_stack([np.sin(theta), np.cos(theta)]) * 0.5 + 0.5)
-            ax.set_boundary(circle, transform=ax.transAxes)
         else:
             proj = ccrs.LambertConformal(central_longitude=lon0, central_latitude=lat0,
                                          standard_parallels=(lat0 - 8, lat0 + 8))
             ax = fig.add_axes(rect, projection=proj)
             ax.set_extent(area["extent"], crs=PC)
-        ax.set_facecolor("#0e1726")
-        ax.add_feature(cfeature.LAND.with_scale("110m" if area_id == "nh" else "50m"), facecolor="#182235", edgecolor="none", zorder=0)
-        ax.spines["geo"].set_edgecolor("#26324a")
+        ax.set_facecolor("white")
+        ax.spines["geo"].set_edgecolor("black")
+        ax.spines["geo"].set_linewidth(1.0)
     else:
         ax = fig.add_axes(rect)
         e = area["extent"]
         ax.set_xlim(e[0], e[1]); ax.set_ylim(e[2], e[3])
-        ax.set_facecolor("#0e1726")
         ax.set_xticks([]); ax.set_yticks([])
     return fig, ax
 
@@ -117,38 +166,32 @@ def _regions(countries):
 
 
 def _geo(ax, area_id):
-    """Coste e confini ben visibili su qualsiasi colore: linea scura con alone chiaro."""
+    """Coste nere, confini neri sottili, regioni grigie (come nelle carte classiche)."""
     if not HAS_CARTOPY:
         return
     scale = "110m" if area_id == "nh" else "50m"
-    coast = cfeature.COASTLINE.with_scale(scale)
-    borders = cfeature.BORDERS.with_scale(scale)
     if area_id in ("it", "am"):
         regions = _regions(("ITA",) if area_id == "it" else ("USA", "CAN", "MEX"))
-        ax.add_feature(regions, edgecolor="#ffffff", linewidth=1.0, alpha=0.35, zorder=5)
-        ax.add_feature(regions, edgecolor="#0b1220", linewidth=0.45, alpha=0.7, zorder=5.05)
-    ax.add_feature(borders, edgecolor="#ffffff", linewidth=2.0, alpha=0.5, zorder=5.1)
-    ax.add_feature(borders, edgecolor="#0b1220", linewidth=0.9, zorder=5.15)
-    ax.add_feature(coast, edgecolor="#ffffff", linewidth=2.6, alpha=0.6, zorder=5.2)
-    ax.add_feature(coast, edgecolor="#0b1220", linewidth=1.2, zorder=5.25)
-    gl = ax.gridlines(draw_labels=False, linewidth=0.3, color="#ffffff", alpha=0.12, linestyle="-")
+        ax.add_feature(regions, edgecolor="#444444", linewidth=0.35, zorder=5)
+    ax.add_feature(cfeature.BORDERS.with_scale(scale), edgecolor="black", linewidth=0.5, zorder=5.1)
+    ax.add_feature(cfeature.COASTLINE.with_scale(scale), edgecolor="black", linewidth=0.9, zorder=5.2)
+    gl = ax.gridlines(draw_labels=False, linewidth=0.4, color="#777777", alpha=0.35, linestyle="-")
     gl.zorder = 4
 
 
 def _crop(f, area_id):
     e = AREAS[area_id]["extent"]
-    # margine ampio: con la proiezione conica gli angoli della mappa escono dal rettangolo lat/lon
     pad_lat = 0.4 * (e[3] - e[2]) + 3
     pad_lon = 0.7 * (e[1] - e[0]) + 5
-    jy = (f.lats >= e[2] - pad_lat) & (f.lats <= e[3] + pad_lat)
     if area_id == "nh":
-        jy &= f.lats < 89.9
+        jy = (f.lats > 0) & (f.lats < 89.9)
         st = max(1, int(round(0.5 / _res(f.lons))))
         lon, lat, d = f.lons[::st], f.lats[jy][::st], f.data[jy, :][::st, ::st]
         if HAS_CARTOPY and len(lon) > 1 and lon[-1] - lon[0] > 359:
             from cartopy.util import add_cyclic_point
             d, lon = add_cyclic_point(d, coord=lon)
         return lon, lat, d
+    jy = (f.lats >= e[2] - pad_lat) & (f.lats <= e[3] + pad_lat)
     ix = (f.lons >= e[0] - pad_lon) & (f.lons <= e[1] + pad_lon)
     return f.lons[ix], f.lats[jy], f.data[np.ix_(jy, ix)]
 
@@ -161,7 +204,7 @@ def _polar(ax, lon, lat, data):
     r = ax.get_xlim()[1]
     key = (round(r), float(lon[0]), float(lon[-1]), len(lon), float(lat[0]), float(lat[-1]), len(lat))
     if key not in _POLAR_CACHE:
-        xs = np.linspace(-r, r, 520)
+        xs = np.linspace(-r, r, 560)
         X, Y = np.meshgrid(xs, xs)
         ll = PC.transform_points(ax.projection, X, Y)
         lo, la = ll[..., 0], ll[..., 1]
@@ -206,169 +249,180 @@ def _smooth(data, lons, deg=0.5):
     return ndimage.gaussian_filter(d, s)
 
 
-# --------------------------------------------------------------------------- testo
-def _fmt_local(t: dt.datetime):
-    lt = t.astimezone(ROME)
-    return f"{GIORNI[lt.weekday()]} {lt:%d/%m} ore {lt:%H:%M}"
+def _arrows(ax, lon, lat, u, v, n=28, unit=False, scale=None, width=0.0018):
+    """Frecce nere: `unit=True` = solo direzione (lunghezza fissa)."""
+    if unit:
+        sp = np.hypot(u, v)
+        sp = np.where(sp < 1e-6, 1, sp)
+        u, v = u / sp, v / sp
+        scale = scale or 42
+    if HAS_CARTOPY:
+        return ax.quiver(lon, lat, u, v, transform=PC, regrid_shape=n, color="black",
+                         scale=scale, width=width, headwidth=4, headlength=4.5, zorder=7)
+    st = max(len(lon) // n, 1)
+    return ax.quiver(lon[::st], lat[::st], u[::st, ::st], v[::st, ::st], color="black",
+                     scale=scale, width=width, zorder=7)
 
 
-def _header(fig, model, map_id, run, step):
-    color = MODEL_COLORS[model]
+def _box_labels(texts, size=8):
+    for t in texts:
+        t.set_fontsize(size)
+        t.set_fontweight("bold")
+        t.set_bbox(dict(facecolor="white", edgecolor="none", pad=0.6, alpha=0.85))
+
+
+# =========================================================================== testi
+def _title(fig, model, map_id, run, step):
     label = MODELS[model]["label"]
-    fig.patches.append(FancyBboxPatch((0.03, 0.935), 0.105, 0.042, boxstyle="round,pad=0.004,rounding_size=0.012",
-                                      transform=fig.transFigure, facecolor=color, edgecolor="none"))
-    fig.text(0.0825, 0.956, label, ha="center", va="center", fontsize=15, fontweight="bold", color="#0b1220")
-    fig.text(0.155, 0.956, MAPS[map_id]["label"], ha="left", va="center", fontsize=15, fontweight="bold", color=FG)
     valid = run + dt.timedelta(hours=step)
-    run_txt = f"Corsa {GIORNI[run.weekday()]} {run:%d/%m %H} UTC"
-    fig.text(0.03, 0.908, f"{run_txt}   ·   Valida {_fmt_local(valid)}", ha="left", va="center",
-             fontsize=11.5, color=MUTED)
-    fig.text(0.97, 0.956, f"+{step}h", ha="right", va="center", fontsize=22, fontweight="bold", color=color)
+    txt = (f"{label} Corsa {run:%Y%m%d %H}Z   —   {MAPS[map_id]['label']}   —   "
+           f"{GIORNI[valid.weekday()]} {valid:%d-%m-%Y %H:%M} UTC (+{step:03d}h)")
+    fig.text(0.5, 0.965, txt, ha="center", va="center", fontsize=11, fontweight="bold")
 
 
-def _footer(fig, model, unit_label):
-    fig.text(0.03, 0.022, CREDITS[model], ha="left", va="center", fontsize=9, color=MUTED)
-    fig.text(0.97, 0.022, "Modelli Meteo", ha="right", va="center", fontsize=9, color=MUTED, fontweight="bold")
-    fig.text(0.5, 0.098, unit_label, ha="center", va="center", fontsize=10, color=MUTED)
-
-
-def _colorbar(fig, mappable, ticks=None):
-    cax = fig.add_axes([0.08, 0.055, 0.84, 0.022])
-    cb = fig.colorbar(mappable, cax=cax, orientation="horizontal", ticks=ticks, drawedges=False, format="%g")
-    cb.outline.set_visible(False)
-    cax.tick_params(colors=FG, labelsize=9, length=0, pad=3)
+def _colorbar(fig, mappable, label, ticks=None, extend="both"):
+    cax = fig.add_axes([0.06, 0.085, 0.88, 0.022])
+    cb = fig.colorbar(mappable, cax=cax, orientation="horizontal", ticks=ticks, extend=extend,
+                      drawedges=False, format="%g", extendfrac=0.03)
+    cb.outline.set_linewidth(0.8)
+    cax.tick_params(labelsize=8.5, length=3)
+    cb.set_label(label, fontsize=10, fontweight="bold", labelpad=3)
     return cb
 
 
-# --------------------------------------------------------------------------- mappe
+def _footer(fig, model, extra=None):
+    fig.text(0.5, 0.022 if not extra else 0.03, CREDITS[model], ha="center", va="center", fontsize=8.5, color="#555555")
+    if extra:
+        fig.text(0.5, 0.012, extra, ha="center", va="center", fontsize=7, color="#555555")
+
+
+# =========================================================================== mappe
 def _draw_z500(ax, fig, fl, area_id):
-    lon, lat, t = _crop(fl["t850"], area_id)
-    levels = np.arange(-30, 31, 2)
-    cf = _cf(ax, lon, lat, np.clip(t, -30, 30), levels=levels, cmap=CMAP_TEMP, extend="both", zorder=1)
     lon, lat, z = _crop(fl["z500"], area_id)
-    z = _smooth(z, lon, 0.6)
-    zl = np.arange(480, 604, 4)
-    cs = _ct(ax, lon, lat, z, levels=zl, colors="#111827", linewidths=1.3, zorder=6)
-    for c in _collections(cs):
-        c.set_path_effects([pe.withStroke(linewidth=2.6, foreground="#ffffff55")])
-    lbl = ax.clabel(cs, fmt="%d", fontsize=9, inline=True, inline_spacing=3)
-    for t_ in lbl:
-        t_.set_path_effects([pe.withStroke(linewidth=2.6, foreground="#ffffffcc")]); t_.set_color("#111827"); t_.set_fontweight("bold")
-    _colorbar(fig, cf, ticks=levels[::2])
-    return "Temperatura a 850 hPa (°C)  ·  linee: geopotenziale 500 hPa (dam)"
+    cmap, norm = _palette(Z500_ANCHORS, Z500_LEVELS)
+    cf = _cf(ax, lon, lat, _smooth(z, lon, 0.25), levels=Z500_LEVELS, cmap=cmap, norm=norm, extend="both", zorder=1)
+    lon, lat, m = _crop(fl["mslp"], area_id)
+    cs = _ct(ax, lon, lat, _smooth(m, lon, 0.6), levels=np.arange(940, 1071, 5), colors="black", linewidths=0.9, zorder=6)
+    ax.clabel(cs, fmt="%d", fontsize=9, inline=True, inline_spacing=4)
+    _colorbar(fig, cf, "Geopotenziale 500 hPa [dam]", ticks=Z500_LEVELS[::2])
 
 
 def _draw_t850(ax, fig, fl, area_id):
     lon, lat, t = _crop(fl["t850"], area_id)
-    levels = np.arange(-36, 33, 2)
-    cf = _cf(ax, lon, lat, np.clip(t, -36, 32), levels=levels, cmap=CMAP_TEMP, extend="both", zorder=1)
+    cmap, norm = _palette(TEMP_ANCHORS, T850_LEVELS)
+    cf = _cf(ax, lon, lat, t, levels=T850_LEVELS, cmap=cmap, norm=norm, extend="both", zorder=1)
     ts = _smooth(t, lon, 0.4)
-    cs = _ct(ax, lon, lat, ts, levels=np.arange(-36, 33, 4), colors="#111827", linewidths=0.7, alpha=0.75, zorder=6)
-    lbl = ax.clabel(cs, fmt="%d°", fontsize=8, inline=True, inline_spacing=2)
-    for t_ in lbl:
-        t_.set_path_effects([pe.withStroke(linewidth=2.4, foreground="#ffffffcc")]); t_.set_color("#111827")
-    _ct(ax, lon, lat, ts, levels=[0], colors="#1d4ed8", linewidths=1.8, zorder=6.5)
-    _colorbar(fig, cf, ticks=levels[::3])
-    return "Temperatura a 850 hPa, circa 1500 m (°C)  ·  linea blu: isoterma 0 °C"
+    cs = _ct(ax, lon, lat, ts, levels=[l for l in np.arange(-44, 37, 4) if l != 0], colors="black", linewidths=0.7, zorder=6)
+    _box_labels(ax.clabel(cs, fmt="%d", inline=True, inline_spacing=3))
+    c0 = _ct(ax, lon, lat, ts, levels=[0], colors="black", linewidths=1.6, zorder=6.5)
+    _box_labels(ax.clabel(c0, fmt="%d", inline=True, inline_spacing=3))
+    _colorbar(fig, cf, "Temperatura 850 hPa [°C]", ticks=T850_LEVELS[1::2])
+
+
+def _draw_anom(ax, fig, fl, area_id):
+    lon, lat, a = _crop(fl["t850anom"], area_id)
+    cmap, norm = _anom_palette()
+    cf = _cf(ax, lon, lat, a, levels=ANOM_LEVELS, cmap=cmap, norm=norm, extend="both", zorder=1)
+    cs = _ct(ax, lon, lat, _smooth(a, lon, 0.5), levels=[l for l in np.arange(-24, 25, 4) if l != 0],
+             colors="black", linewidths=0.6, zorder=6)
+    ax.clabel(cs, fmt="%d", fontsize=8, inline=True)
+    _colorbar(fig, cf, "Anomalia temperatura 850 hPa rispetto al 1991-2020 [°C]", ticks=ANOM_LEVELS[::2])
+    return CLIMA_CREDIT
 
 
 def _draw_pcp(ax, fig, fl, area_id):
-    cf = None
-    if "tp6" in fl:
-        lon, lat, p = _crop(fl["tp6"], area_id)
-        cmap = ListedColormap(PCP_COLORS); cmap.set_over("#ffffff")
-        norm = BoundaryNorm(PCP_LEVELS, cmap.N)
-        cf = _cf(ax, lon, lat, p, levels=PCP_LEVELS, cmap=cmap, norm=norm, extend="max", alpha=0.92, zorder=2)
+    cmap, norm = _listed(PCP_COLORS, PCP_LEVELS)
+    lon, lat, p = _crop(fl["tp6"], area_id)
+    cf = _cf(ax, lon, lat, p, levels=PCP_LEVELS, cmap=cmap, norm=norm, extend="max", zorder=2)
     lon, lat, m = _crop(fl["mslp"], area_id)
-    ms = _smooth(m, lon, 0.5)
-    cs = _ct(ax, lon, lat, ms, levels=np.arange(940, 1061, 4), colors="#ffffff", linewidths=0.9, alpha=0.95, zorder=6)
-    lbl = ax.clabel(cs, fmt="%d", fontsize=8, inline=True, inline_spacing=2)
-    for t_ in lbl:
-        t_.set_path_effects(HALO); t_.set_color("#ffffff")
-    _highs_lows(ax, lon, lat, ms, area_id)
-    if cf is not None:
-        _colorbar(fig, cf, ticks=PCP_LEVELS)
-    return "Pioggia nelle ultime 6 ore (mm)  ·  linee: pressione al livello del mare (hPa)"
-
-
-def _highs_lows(ax, lon, lat, m, area_id):
-    e = AREAS[area_id]["extent"]
-    size = max(int(round(7.0 / _res(lon))), 3)
-    mx = ndimage.maximum_filter(m, size=size, mode="nearest")
-    mn = ndimage.minimum_filter(m, size=size, mode="nearest")
-    for mask, letter, color in ((m == mx, "A", "#60a5fa"), (m == mn, "B", "#f87171")):
-        jj, ii = np.nonzero(mask)
-        found = []
-        for j, i in zip(jj, ii):
-            x, y, v = lon[i], lat[j], m[j, i]
-            if not (e[0] + 1 < x < e[1] - 1 and e[2] + 1 < y < e[3] - 1):
-                continue
-            if letter == "A" and v < 1015 or letter == "B" and v > 1010:
-                continue
-            if any(abs(x - a) < 4 and abs(y - b) < 4 for a, b in found):
-                continue
-            found.append((x, y))
-            ax.text(x, y, letter, ha="center", va="center", fontsize=20, fontweight="bold", color=color,
-                    path_effects=HALO, zorder=8, **_tr())
-            ax.text(x, y - 0.9 * (e[3] - e[2]) / 30, f"{v:.0f}", ha="center", va="top", fontsize=8.5,
-                    color=color, path_effects=HALO, zorder=8, **_tr())
+    cs = _ct(ax, lon, lat, _smooth(m, lon, 0.6), levels=np.arange(940, 1071, 5), colors="black", linewidths=0.9, zorder=6)
+    ax.clabel(cs, fmt="%d", fontsize=9, inline=True, inline_spacing=4)
+    _colorbar(fig, cf, "Precipitazione nelle 6 ore [mm]", ticks=PCP_LEVELS, extend="max")
 
 
 def _draw_t2m(ax, fig, fl, area_id):
     lon, lat, t = _crop(fl["t2m"], area_id)
-    levels = np.arange(-20, 41, 2)
-    cf = _cf(ax, lon, lat, np.clip(t, -20, 40), levels=levels, cmap=CMAP_TEMP, extend="both", zorder=1)
-    cs = _ct(ax, lon, lat, _smooth(t, lon, 0.3), levels=[0], colors="#1e3a8a", linewidths=1.0,
-                    linestyles="--", alpha=0.7, zorder=6)
-    _colorbar(fig, cf, ticks=levels[::2])
-    return "Temperatura a 2 m dal suolo (°C)  ·  tratteggio: linea dello zero"
+    cmap, norm = _palette(TEMP_ANCHORS, T2M_LEVELS)
+    cf = _cf(ax, lon, lat, t, levels=T2M_LEVELS, cmap=cmap, norm=norm, extend="both", zorder=1)
+    ts = _smooth(t, lon, 0.3)
+    _ct(ax, lon, lat, ts, levels=np.arange(-56, 57, 4), colors="black", linewidths=0.4, alpha=0.7, zorder=6)
+    _ct(ax, lon, lat, ts, levels=[0], colors="black", linewidths=1.4, zorder=6)
+    if area_id != "nh":
+        _values(ax, lon, lat, t, area_id)
+    _colorbar(fig, cf, "Temperatura 2 m [°C]", ticks=T2M_LEVELS[::4])
 
 
-def _draw_vento(ax, fig, fl, area_id):
+def _values(ax, lon, lat, data, area_id, ncols=24):
+    """Valori numerici su una griglia regolare (come le carte con i numeri)."""
+    e = AREAS[area_id]["extent"]
+    step = (e[1] - e[0]) / ncols
+    xs = np.arange(e[0] + step / 2, e[1], step)
+    ys = np.arange(e[2] + step / 2, e[3], step)
+    for y in ys:
+        j = int(np.argmin(np.abs(lat - y)))
+        for x in xs:
+            i = int(np.argmin(np.abs(lon - x)))
+            v = data[j, i]
+            if np.isfinite(v):
+                ax.text(x, y, f"{v:.0f}", ha="center", va="center", fontsize=7.2, color="black",
+                        path_effects=WHITE_HALO, zorder=8, clip_on=True, **_tr())
+
+
+def _draw_raffiche(ax, fig, fl, area_id):
+    lon, lat, g = _crop(fl["gust"], area_id)
+    cmap, norm = _palette(GUST_ANCHORS, GUST_LEVELS)
+    cf = _cf(ax, lon, lat, np.clip(g * 3.6, 0, None), levels=GUST_LEVELS, cmap=cmap, norm=norm, extend="max", zorder=1)
     lon, lat, u = _crop(fl["u10"], area_id)
     _, _, v = _crop(fl["v10"], area_id)
-    spd = np.hypot(u, v) * 3.6
-    levels = np.arange(0, 131, 5)
-    cf = _cf(ax, lon, lat, np.clip(spd, 0, 130), levels=levels, cmap=CMAP_WIND, extend="max", zorder=1)
-    if HAS_CARTOPY:
-        ax.quiver(lon, lat, u, v, transform=PC, regrid_shape=24, color="#ffffff", alpha=0.85,
-                  scale=None, width=0.0022, headwidth=4, zorder=6)
-    else:
-        st = max(len(lon) // 24, 1)
-        ax.quiver(lon[::st], lat[::st], u[::st, ::st], v[::st, ::st], color="#ffffff", alpha=0.85, width=0.0022, zorder=6)
-    _colorbar(fig, cf, ticks=levels[::2])
-    return "Velocità del vento a 10 m (km/h)  ·  frecce: direzione"
+    _arrows(ax, lon, lat, u, v, n=34, unit=True)
+    ticks = [l for l in GUST_LEVELS if (l <= 100 and l % 10 == 0) or (100 < l <= 200 and l % 20 == 0) or l % 40 == 0]
+    _colorbar(fig, cf, "Raffiche di vento [km/h]", ticks=ticks, extend="max")
 
 
 def _draw_cape(ax, fig, fl, area_id):
+    cmap, norm = _listed(CAPE_COLORS, CAPE_LEVELS)
     lon, lat, c = _crop(fl["cape"], area_id)
-    cmap = ListedColormap(CAPE_COLORS[:-1]); cmap.set_over(CAPE_COLORS[-1])
-    norm = BoundaryNorm(CAPE_LEVELS, cmap.N)
-    cf = _cf(ax, lon, lat, c, levels=CAPE_LEVELS, cmap=cmap, norm=norm, extend="max", alpha=0.9, zorder=2)
-    if "mslp" in fl:
-        lon, lat, m = _crop(fl["mslp"], area_id)
-        _ct(ax, lon, lat, _smooth(m, lon, 0.5), levels=np.arange(940, 1061, 4), colors="#ffffff",
-                   linewidths=0.6, alpha=0.55, zorder=6)
-    _colorbar(fig, cf, ticks=CAPE_LEVELS)
-    return "CAPE (J/kg): energia disponibile per i temporali  ·  linee: pressione (hPa)"
+    cf = _cf(ax, lon, lat, np.clip(c, 0, None), levels=CAPE_LEVELS, cmap=cmap, norm=norm, extend="max", zorder=1)
+    _colorbar(fig, cf, "CAPE [J/kg]", ticks=CAPE_LEVELS[::2] + [CAPE_LEVELS[-1]], extend="max")
 
 
-def _collections(cs):
-    return getattr(cs, "collections", None) or [cs]
+def _draw_li(ax, fig, fl, area_id):
+    cmap, norm = _listed(LI_COLORS, LI_LEVELS)
+    lon, lat, li = _crop(fl["li"], area_id)
+    cf = _cf(ax, lon, lat, li, levels=LI_LEVELS, cmap=cmap, norm=norm, extend="both", zorder=1)
+    _colorbar(fig, cf, "Lifted Index [°C]", ticks=LI_LEVELS[::2])
 
 
-DRAW = {"z500": _draw_z500, "t850": _draw_t850, "pcp": _draw_pcp, "t2m": _draw_t2m, "vento": _draw_vento, "cape": _draw_cape}
+def _draw_shear(ax, fig, fl, area_id):
+    cmap, norm = _listed(SHEAR_COLORS, SHEAR_LEVELS)
+    lon, lat, s = _crop(fl["shear"], area_id)
+    cf = _cf(ax, lon, lat, s, levels=SHEAR_LEVELS, cmap=cmap, norm=norm, extend="max", zorder=1)
+    lon, lat, u = _crop(fl["shu"], area_id)
+    _, _, v = _crop(fl["shv"], area_id)
+    _arrows(ax, lon, lat, u, v, n=20, scale=900, width=0.0022)
+    _colorbar(fig, cf, "Shear ~0-6 km [m/s]", ticks=SHEAR_LEVELS, extend="max")
+
+
+def _draw_srh(ax, fig, fl, area_id):
+    cmap, norm = _listed(SRH_COLORS, SRH_LEVELS)
+    lon, lat, h = _crop(fl["srh"], area_id)
+    cf = _cf(ax, lon, lat, h, levels=SRH_LEVELS, cmap=cmap, norm=norm, extend="max", zorder=1)
+    _colorbar(fig, cf, "SRH 0-3 km [m²/s²]", ticks=SRH_LEVELS, extend="max")
+
+
+DRAW = {"z500": _draw_z500, "t850": _draw_t850, "anom": _draw_anom, "pcp": _draw_pcp, "t2m": _draw_t2m,
+        "raffiche": _draw_raffiche, "cape": _draw_cape, "li": _draw_li, "shear": _draw_shear, "srh": _draw_srh}
 
 
 def render_map(fields, model, map_id, area_id, run, step, out_path):
     fig, ax = _new_map(area_id)
     try:
-        unit = DRAW[map_id](ax, fig, fields, area_id)
+        extra = DRAW[map_id](ax, fig, fields, area_id)
         _geo(ax, area_id)
-        _header(fig, model, map_id, run, step)
-        _footer(fig, model, unit)
+        _title(fig, model, map_id, run, step)
+        _footer(fig, model, extra)
         buf = io.BytesIO()
-        fig.savefig(buf, format="png", facecolor=BG, dpi=112)
+        fig.savefig(buf, format="png", facecolor="white", dpi=110)
     finally:
         plt.close(fig)
     buf.seek(0)

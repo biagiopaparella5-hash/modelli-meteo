@@ -16,25 +16,33 @@ MODELS = {
 }
 
 # Aree disegnate: estensione [lon_min, lon_max, lat_min, lat_max] e centro della proiezione
+# (per l'emisfero lat_min è il parallelo che tocca i lati del quadrato)
 AREAS = {
     "it": {"label": "Italia", "extent": [5.0, 20.5, 35.5, 47.8], "center": (12.5, 42.0)},
-    "eu": {"label": "Europa", "extent": [-22.0, 40.0, 33.0, 68.0], "center": (9.0, 50.0)},
+    "eu": {"label": "Europa", "extent": [-30.0, 45.0, 30.0, 72.0], "center": (8.0, 52.0)},
     "am": {"label": "Nord America", "extent": [-135.0, -55.0, 15.0, 60.0], "center": (-95.0, 40.0)},
-    "nh": {"label": "Emisfero N", "extent": [-180.0, 180.0, 20.0, 90.0], "center": (10.0, 90.0)},
+    "nh": {"label": "Emisfero N", "extent": [-180.0, 180.0, 30.0, 90.0], "center": (10.0, 90.0)},
 }
 
-# Mappe disponibili e campi necessari
+LIMITED = ["it", "eu", "am"]   # mappe dei temporali: niente emisfero
+
+# Mappe disponibili e campi necessari (titolo in stile "variabile [unità]")
 MAPS = {
-    "z500":  {"label": "Geopotenziale 500 hPa + T 850 hPa", "short": "500 hPa", "needs": ["z500", "t850"]},
-    "t850":  {"label": "Termiche a 850 hPa",                 "short": "T 850",   "needs": ["t850"]},
-    "pcp":   {"label": "Pressione al suolo + pioggia 6 h",  "short": "Pioggia",  "needs": ["mslp", "tp6"]},
-    "t2m":   {"label": "Temperatura a 2 m",                  "short": "Temp. 2 m", "needs": ["t2m"]},
-    "vento": {"label": "Vento a 10 m",                       "short": "Vento",   "needs": ["u10", "v10"]},
-    "cape":  {"label": "CAPE (energia per temporali)",       "short": "CAPE",    "needs": ["cape"], "areas": ["it", "eu"]},
+    "z500":     {"label": "Z500 [dam] + MSLP [hPa]",          "short": "500 hPa",  "needs": ["z500", "mslp"]},
+    "t850":     {"label": "T850 [°C]",                         "short": "T 850",    "needs": ["t850"]},
+    "anom":     {"label": "Anomalia T850 [°C] vs 1991-2020",   "short": "Anomalia", "needs": ["t850anom"]},
+    "pcp":      {"label": "Pioggia 6 h [mm] + MSLP [hPa]",     "short": "Pioggia",  "needs": ["mslp", "tp6"]},
+    "t2m":      {"label": "Temperatura 2 m [°C]",              "short": "Temp. 2 m", "needs": ["t2m"]},
+    "raffiche": {"label": "Raffiche [km/h] + direzione vento 10 m", "short": "Raffiche", "needs": ["gust", "u10", "v10"]},
+    "cape":     {"label": "CAPE [J/kg]",                       "short": "CAPE",     "needs": ["cape"], "areas": LIMITED},
+    "li":       {"label": "Lifted Index [°C]",                 "short": "Lifted",   "needs": ["li"], "areas": LIMITED},
+    "shear":    {"label": "Wind Shear 10 m-500 hPa (~0-6 km) [m/s]", "short": "Shear", "needs": ["shear", "shu", "shv"], "areas": LIMITED},
+    "srh":      {"label": "Elicità SRH 0-3 km [m²/s²]",        "short": "Elicità",  "needs": ["srh"], "areas": LIMITED},
 }
 
 CREDITS = {
-    "gfs": "Dati: NOAA/NCEP GFS",
-    "ecmwf": "Dati: ECMWF Open Data (CC BY 4.0)",
-    "icon": "Dati: Deutscher Wetterdienst (ICON globale)",
+    "gfs": "Fonte dati: NOAA / Global Forecast System",
+    "ecmwf": "Contiene dati ECMWF modificati, © ECMWF, CC BY 4.0",
+    "icon": "Fonte dati: Deutscher Wetterdienst (DWD), ICON; dati modificati, CC BY 4.0",
 }
+CLIMA_CREDIT = "Climatologia: NCEP/NCAR Reanalysis 1 (1991-2020), NOAA PSL, Boulder, Colorado, USA, https://psl.noaa.gov"

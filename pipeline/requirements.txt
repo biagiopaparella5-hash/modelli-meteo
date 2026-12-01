@@ -6,3 +6,4 @@ requests
 cartopy
 eccodes
 ecmwf-opendata
+netCDF4

@@ -40,9 +40,35 @@ def load_step(path):
     return {n: Field(z[f"{n}__y"], z[f"{n}__x"], z[f"{n}__d"]) for n in names}
 
 
-def render_step(model, step, run_iso, npz, out_dir):
+_CLIMA = {}
+
+
+def add_derived(fields, run, step, clima_path):
+    """Campi calcolati: shear 10 m-500 hPa e anomalia T850."""
+    if all(k in fields for k in ("u500", "v500", "u10", "v10")):
+        u10, v10 = fields["u10"], fields["v10"]
+        u5, v5 = fields["u500"], fields["v500"]
+        if u5.data.shape == u10.data.shape:
+            du, dv = u5.data - u10.data, v5.data - v10.data
+            fields["shu"] = Field(u10.lats, u10.lons, du.astype(np.float32))
+            fields["shv"] = Field(u10.lats, u10.lons, dv.astype(np.float32))
+            fields["shear"] = Field(u10.lats, u10.lons, np.hypot(du, dv).astype(np.float32))
+    if clima_path and "t850" in fields:
+        if clima_path not in _CLIMA:
+            from clima import Clima
+            _CLIMA[clima_path] = Clima(clima_path)
+        t = fields["t850"]
+        c = _CLIMA[clima_path].on_grid(run + dt.timedelta(hours=step), t.lats, t.lons)
+        fields["t850anom"] = Field(t.lats, t.lons, (t.data - c).astype(np.float32))
+
+
+def render_step(model, step, run_iso, npz, out_dir, clima_path=None):
     run = dt.datetime.fromisoformat(run_iso)
     fields = load_step(npz)
+    try:
+        add_derived(fields, run, step, clima_path)
+    except Exception:
+        traceback.print_exc()
     done = []
     for map_id, spec in MAPS.items():
         if not all(n in fields for n in spec["needs"]):
@@ -89,12 +115,16 @@ def synthetic(model, steps):
         gy, gx = np.gradient(mslp)
         u, v = gy * 9, -gx * 9
         out[s] = {
+            "gust": f(np.hypot(u, v) * 1.6 + 3), "li": f(4 - 10 * high * np.cos(X / 3)),
+            "srh": f(np.clip(400 * low * np.sin(Y / 2), 0, None)), "u500": f(u * 2 + 20), "v500": f(v * 2 + 5),
             "z500": f(z), "t850": f(t850), "mslp": f(mslp),
             "t2m": f(t850 + 9 + 3 * np.sin(X / 3)),
             "tp6": f(np.clip(40 * low * (0.5 + 0.5 * np.sin(X / 2 + Y / 3)) - 2, 0, None)),
             "u10": f(u), "v10": f(v),
             "cape": f(np.clip(2500 * high * (0.5 + 0.5 * np.cos(X / 2)) - 200, 0, None)),
         }
+        if model != "gfs":
+            out[s].pop("li"); out[s].pop("srh")
         if model == "ecmwf":
             out[s].pop("cape")
     return dt.datetime(2026, 11, 13, 0, tzinfo=UTC), out
@@ -146,9 +176,17 @@ def main():
 
     prewarm_cartopy()
     t1 = time.time()
+    clima_dir = os.environ.get("CLIMA_DIR", os.path.expanduser("~/.cache/clima"))
+    if args.test and not os.path.exists(os.path.join(clima_dir, "t850_ltm_1991_2020.npz")):
+        os.makedirs(clima_dir, exist_ok=True)
+        la = np.arange(90, -90.1, -2.5, dtype=np.float32); lo = np.arange(0, 360, 2.5, dtype=np.float32)
+        tt = np.repeat((15 - np.abs(la) * 0.55)[None, :, None], 144, 2).repeat(365, 0).astype(np.float32)
+        np.savez_compressed(os.path.join(clima_dir, "t850_ltm_1991_2020.npz"), t=tt, lat=la, lon=lo)
+    import clima
+    clima_path = clima.ensure(clima_dir)
     print(f"Disegno {len(tasks)} scadenze con {args.workers} processi…")
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
-        futs = [ex.submit(render_step, *t, out_dir) for t in tasks]
+        futs = [ex.submit(render_step, *t, out_dir, clima_path) for t in tasks]
         for fu in as_completed(futs):
             model, step, done = fu.result()
             maps = manifest["models"][model]["maps"]

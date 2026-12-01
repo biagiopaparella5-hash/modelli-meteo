@@ -48,6 +48,12 @@ jobs:
           path: ~/.local/share/cartopy
           key: cartopy-naturalearth-v2
 
+      - name: Cache climatologia T850 1991-2020
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/clima
+          key: clima-t850-ltm-1991-2020-v1
+
       - name: Scarica i modelli e disegna le mappe
         working-directory: pipeline
         run: python render.py --out ../site
@@ -62,7 +68,7 @@ jobs:
         continue-on-error: true
         run: |
           mkdir -p /tmp/prev && cp site/manifest.json /tmp/prev/
-          for p in gfs/nh/z500/024 gfs/eu/z500/024 gfs/am/t850/024 ecmwf/nh/t850/024 icon/it/t2m/024 icon/eu/pcp/024 ecmwf/it/z500/240; do
+          for p in gfs/nh/z500/024 gfs/eu/t850/024 gfs/it/t2m/024 gfs/eu/anom/024 icon/it/raffiche/024 ecmwf/eu/raffiche/024 gfs/it/shear/048 gfs/it/srh/048 gfs/it/li/048 gfs/it/cape/048 ecmwf/eu/z500/120 icon/it/pcp/024; do
             f="site/maps/$p.png"; [ -f "$f" ] && cp "$f" "/tmp/prev/$(echo $p | tr / _).png"
           done
           cd /tmp/prev && git init -q -b anteprima && git add -A
