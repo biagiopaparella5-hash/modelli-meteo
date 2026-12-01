@@ -31,7 +31,7 @@ except ImportError:  # solo per i test locali senza cartopy
 GIORNI = ["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"]
 WHITE_HALO = [pe.withStroke(linewidth=2.2, foreground="white")]
 
-plt.rcParams.update({"font.family": "DejaVu Sans", "text.color": "black"})
+plt.rcParams.update({"font.family": "DejaVu Sans", "text.color": "black", "contour.negative_linestyle": "solid"})
 
 
 # =========================================================================== palette
@@ -275,9 +275,13 @@ def _box_labels(texts, size=8):
 def _title(fig, model, map_id, run, step):
     label = MODELS[model]["label"]
     valid = run + dt.timedelta(hours=step)
-    txt = (f"{label} Corsa {run:%Y%m%d %H}Z   —   {MAPS[map_id]['label']}   —   "
-           f"{GIORNI[valid.weekday()]} {valid:%d-%m-%Y %H:%M} UTC (+{step:03d}h)")
-    fig.text(0.5, 0.965, txt, ha="center", va="center", fontsize=11, fontweight="bold")
+    when = f"{GIORNI[valid.weekday()]} {valid:%d-%m-%Y %H:%M} UTC (+{step:03d}h)"
+    txt = f"{label} Corsa {run:%Y%m%d %H}Z   —   {MAPS[map_id]['label']}   —   {when}"
+    if len(txt) <= 92:
+        fig.text(0.5, 0.965, txt, ha="center", va="center", fontsize=11, fontweight="bold")
+    else:   # titolo lungo: due righe
+        fig.text(0.5, 0.975, MAPS[map_id]["label"], ha="center", va="center", fontsize=11, fontweight="bold")
+        fig.text(0.5, 0.955, f"{label} Corsa {run:%Y%m%d %H}Z   —   {when}", ha="center", va="center", fontsize=10.5)
 
 
 def _colorbar(fig, mappable, label, ticks=None, extend="both"):
@@ -374,7 +378,7 @@ def _draw_raffiche(ax, fig, fl, area_id):
     cf = _cf(ax, lon, lat, np.clip(g * 3.6, 0, None), levels=GUST_LEVELS, cmap=cmap, norm=norm, extend="max", zorder=1)
     lon, lat, u = _crop(fl["u10"], area_id)
     _, _, v = _crop(fl["v10"], area_id)
-    _arrows(ax, lon, lat, u, v, n=34, unit=True)
+    _arrows(ax, lon, lat, u, v, n=26, unit=True)
     ticks = [l for l in GUST_LEVELS if (l <= 100 and l % 10 == 0) or (100 < l <= 200 and l % 20 == 0) or l % 40 == 0]
     _colorbar(fig, cf, "Raffiche di vento [km/h]", ticks=ticks, extend="max")
 
